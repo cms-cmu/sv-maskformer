@@ -11,7 +11,8 @@ Produces, under ``--outdir``:
   fakes/            predicted vertices not matched to a truth vertex: per event, their track multiplicity, vs the
                     number of truth vertices
   classification/   the confusion matrix of the vertex classes (B, BtoC, C, Other) and the class probabilities
-  regression/       residuals of every regressed vertex property, predicted vs true, resolution vs the true value
+  regression/       residuals of every regressed vertex property, predicted vs true (lz also zoomed into [-1, 1] cm
+                    with the same number of bins), resolution vs the true value
   tracks/           the track assignment: where the tracks of the heavy-flavour vertices end up, and how many
                     background tracks are claimed by a predicted vertex
   roc/              fake rate vs efficiency for a scan of the working point (vertex-score cut x mask threshold x
@@ -66,13 +67,14 @@ DEDUP_DEFAULT_OVERLAP = 0.5
 DEDUP_MASK_THRESHOLD = 0.5
 DEDUP_SCORE_CUTS = np.round(np.r_[np.arange(0.0, 0.95, 0.05), 0.97, 0.99], 3)
 
-#: regressed fields: label, unit, residual kind ("rel": (pred - true)/true, "abs": pred - true) and residual range
+#: regressed fields: label, unit, residual kind ("rel": (pred - true)/true, "abs": pred - true), residual range and,
+#: optionally, the window of a zoomed predicted-vs-true plot (same number of bins as the full one, so finer)
 FIELDS = {
     "pt": dict(label=r"$p_\mathrm{T}$", unit="GeV", kind="rel", rng=(-1.0, 2.0)),
     "eta": dict(label=r"$\eta$", unit="", kind="abs", rng=(-0.5, 0.5)),
     "phi": dict(label=r"$\phi$", unit="", kind="abs", rng=(-0.5, 0.5)),
     "lxy": dict(label=r"$L_{xy}$", unit="cm", kind="rel", rng=(-1.0, 2.0)),
-    "lz": dict(label=r"$L_z$", unit="cm", kind="abs", rng=(-1.0, 1.0)),
+    "lz": dict(label=r"$L_z$", unit="cm", kind="abs", rng=(-1.0, 1.0), zoom=(-1.0, 1.0)),
     "l3d": dict(label=r"$L_{3D}$", unit="cm", kind="rel", rng=(-1.0, 2.0)),
     "x": dict(label=r"$x$", unit="cm", kind="abs", rng=(-1.0, 1.0)),
     "y": dict(label=r"$y$", unit="cm", kind="abs", rng=(-1.0, 1.0)),
@@ -347,6 +349,25 @@ def regression_section(d: EvalData, outdir: str, metrics: dict) -> None:
         ax.set_xlabel(f"true {spec['label']}{unit}")
         ax.set_ylabel(f"predicted {spec['label']}{unit}")
         savefig(fig, out, f"pred_vs_true_{field}")
+        if spec.get("zoom"):  # the same histogram over a fixed window, with the same number of bins
+            zlo, zhi = spec["zoom"]
+            inside = (t >= zlo) & (t <= zhi) & (p >= zlo) & (p <= zhi)
+            if inside.any():
+                zbins = np.geomspace(zlo, zhi, len(bins)) if log else np.linspace(zlo, zhi, len(bins))
+                fig, ax = plt.subplots()
+                h = ax.hist2d(t[inside], p[inside], bins=[zbins, zbins], cmap="Blues", cmin=1)
+                ax.plot([zlo, zhi], [zlo, zhi], "--", color=CMS_gray)
+                if log:
+                    ax.set_xscale("log")
+                    ax.set_yscale("log")
+                ax.set_xlim(zlo, zhi)
+                ax.set_ylim(zlo, zhi)
+                fig.colorbar(h[3], ax=ax, label="vertices")
+                ax.set_xlabel(f"true {spec['label']}{unit}")
+                ax.set_ylabel(f"predicted {spec['label']}{unit}")
+                ax.text(0.03, 0.97, f"{100 * inside.mean():.1f}% of the vertices within [{zlo:g}, {zhi:g}] {spec['unit']}".rstrip(),
+                        transform=ax.transAxes, ha="left", va="top")
+                savefig(fig, out, f"pred_vs_true_{field}_zoom")
         # resolution vs the true value
         idx = np.digitize(t, bins) - 1
         centers, sig, med = [], [], []

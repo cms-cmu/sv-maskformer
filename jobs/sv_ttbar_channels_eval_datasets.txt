@@ -1,0 +1,7 @@
+# SV evaluation datasets (jobs/eval_sv.sh): <path> [name]
+# FH test split, 10 files x 500 events (files 0-4 are also the FH half of the mixed test split)
+/eos/cms/store/group/phys_btag/mmarcheg/sv_reconstruction/training_datasets/TTto4Q_tracks_GenVertex_50k/parquet/test  TTto4Q_FH_test
+# DL only: symlinks to the TTto2L2Nu files of the mixed test split (files 0-4, 2.5k events)
+/eos/user/m/mmarcheg/BTV/sv_reconstruction/eval_datasets/TTto2L2Nu_tracks_GenVertex_50k_files0-4/parquet/test  TTto2L2Nu_DL_test
+# mixed FH + DL test split (the config's own test split)
+/eos/cms/store/group/phys_btag/mmarcheg/sv_reconstruction/training_datasets/TTbar_mixed_FH_DL_tracks_GenVertex_50k/parquet/test  TTbar_mixed_FH_DL_test

@@ -558,7 +558,8 @@ class SVDataModule(L.LightningDataModule):
         if stage == "test":
             assert self.test_path is not None, "No test file specified, see --data.test_path or --data.data_dir/--data.split"
             self.test_dset = self._dataset(self.test_path, self.num_test)
-            self.write_dataset_counts({"test": self.test_dset})
+            # one key per evaluation dataset, so evaluating other datasets keeps the counts of the config's test split
+            self.write_dataset_counts({f"test_{self.test_suff}" if self.test_suff else "test": self.test_dset})
 
     def write_dataset_counts(self, datasets: dict):
         """Each dataset's counts and cutflow (SVDataset.counts) to <trainer.log_dir>/dataset_counts.json, keyed by split."""

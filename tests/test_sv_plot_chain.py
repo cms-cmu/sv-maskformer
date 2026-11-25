@@ -143,6 +143,9 @@ def test_chain_runs_without_failures(tmp_path):
     assert 0 < metrics["efficiency"]["loose"]["efficiency"] <= 1 and metrics["efficiency"]["perfect"]["efficiency"] < metrics["efficiency"]["loose"]["efficiency"]
     assert metrics["fakes"]["n_fake_vertices"] == 15
     assert "pt" in metrics["regression"] and "confusion_rows_true_cols_pred" in metrics["classification"]
+    for name in ("pred_vs_true_lz", "pred_vs_true_lz_zoom", "pred_vs_true_pt"):
+        assert (outdir / "regression" / f"{name}.png").is_file(), name
+    assert not (outdir / "regression" / "pred_vs_true_pt_zoom.png").exists()  # only lz has a zoom window
     assert metrics["tracks"]["assigned_to_right_vertex"] > 0.5
     comp = metrics["composition"]["targets"]
     assert sum(comp["counts"].values()) == comp["n_vertices"] > 0 and abs(sum(comp["fractions"].values()) - 1) < 1e-9

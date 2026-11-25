@@ -1,0 +1,42 @@
+# HTCondor submit file: evaluates a finished SV MaskFormer run on several datasets on the CERN GPU batch
+# (jobs/eval_sv.sh: one plot folder per dataset in <www_root>/<run>/evaluation/<name>/, plus comparison.txt).
+# Submit from lxplus, in the repo root:
+#   mkdir -p logs/condor
+#   condor_submit jobs/eval_sv_condor.sub run_dir=<runs_root>/job_<cluster>/<run> datasets=jobs/<list>.txt
+#   condor_submit jobs/eval_sv_condor.sub run_dir=... datasets=... extra="--plot-max-events 50 --data.num_test 50"
+# Progress: condor_q; grep -E '^\[.*\] (done|FAILED)' logs/condor/sv_eval_<cluster>.out
+# Each default can be overridden on the command line (var=value); an unconditional assignment would win over it.
+if ! defined repo
+  repo = /afs/cern.ch/work/m/mmarcheg/private/ml4reco/sv-maskformer
+endif
+if ! defined www_root
+  www_root = /eos/user/m/mmarcheg/www/plots/ml4reco/sv-maskformers
+endif
+if ! defined extra
+  extra =
+endif
+if ! defined flavour
+  flavour = workday
+endif
+
+executable  = $(repo)/jobs/eval_sv.sh
+arguments   = "$(run_dir) $(datasets) $(extra)"
+environment = "BASE_PATH=$(repo) WWW_ROOT=$(www_root)"
+initialdir  = $(repo)
+output      = logs/condor/sv_eval_$(ClusterId).out
+error       = logs/condor/sv_eval_$(ClusterId).err
+log         = logs/condor/sv_eval_$(ClusterId).log
+
+# capability >= 7.5 (T4 or newer; the image's PyTorch has no V100 kernels); the evaluation is fp32 + torch attention
+request_gpus   = 1
+request_cpus   = 2
+request_memory = 16000
+requirements   = (TARGET.GPUs_Capability >= 7.5)
+rank           = TARGET.GPUs_Capability
++JobFlavour    = "$(flavour)"
+MY.SendCredential = True
+
+should_transfer_files = YES
+transfer_executable   = True
+transfer_output_files = ""
+queue

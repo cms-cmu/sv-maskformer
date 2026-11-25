@@ -141,7 +141,8 @@ them) and `<ckpt>__test[_<suff>]_plots/`:
   truth track multiplicity, vertices per event, per class (B, BtoC, C, Other); recall/purity;
 - `fakes/`: predicted vertices without a truth vertex, per event and vs the number of truth vertices;
 - `classification/`: confusion matrix and class probabilities;
-- `regression/`: residuals, predicted vs true and resolution vs true for every regressed property;
+- `regression/`: residuals, predicted vs true and resolution vs true for every regressed property (for lz also
+  `pred_vs_true_lz_zoom`, the predicted-vs-true histogram over [-1, 1] cm with the same number of bins);
 - `resolution/`: for every variable the model predicts (pT, eta, phi, sin/cos phi, lxy, lz, ...) the absolute residual
   pred - true and the relative one (pred - true) / true, with median, sigma68, mean and standard deviation, plus
   `overview.png` with all of them (`src/sv/scripts/plot/plot_sv_resolution.py`, also runnable on its own:

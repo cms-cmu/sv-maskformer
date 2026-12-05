@@ -14,6 +14,8 @@ simulation. The code lives in `src/sv/` (reusing `src/maskformer/`, never `src/h
 | `gv_tracks_dynamic_queries_null0p3.yaml` | `gv_tracks_dynamic_queries.yaml` with classification `null_weight` 0.3 (was 0.1) and `query_init` `max_pos_weight` 10 (was the default 1000) | fewer fake vertices: a less vertex-biased classifier and fewer seeds |
 | `gv_tracks_mixed_ttbar.yaml` | `gv_tracks.yaml` on the mixed ttbar dataset (`TTbar_mixed_FH_DL_tracks_GenVertex_50k`: 25k fully hadronic + 25k dileptonic events, 40k/5k/5k), same scale dicts | training on GPU, both ttbar decay channels |
 | `gv_tracks_mixed_ttbar_dynamic_queries.yaml` | `gv_tracks_dynamic_queries.yaml` on the mixed ttbar dataset | the same with dynamic queries |
+| `gv_tracks_mixed_ttbar_dynamic_queries_null0p3.yaml` | `gv_tracks_mixed_ttbar_dynamic_queries.yaml` with the changes of `gv_tracks_dynamic_queries_null0p3.yaml` (classification `null_weight` 0.3, `query_init` `max_pos_weight` 10) | fewer fake vertices on the mixed ttbar dataset |
+| `gv_tracks_mixed_ttbar_dynamic_queries_null0p3_q8.yaml` | `gv_tracks_mixed_ttbar_dynamic_queries_null0p3.yaml` with `num_objects` 8 (at most 8 queries instead of 12) | fewer fake vertices: fewer query slots |
 
 ## The problem, mapped onto the MaskFormer
 

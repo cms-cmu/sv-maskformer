@@ -25,6 +25,11 @@ on the track collection (`track_*`, one entry per track of the file):
                           no predicted vertex claims it, -2 when that query is unmatched (a fake vertex)
   track_pred_slot         the claiming query's slot (-1 none), to recover the tracks of the fake vertices
   track_pred_prob         the mask probability of the claiming query (0 when none)
+  track_pred_class_prob_<class>  class probabilities of the track (B, BtoC, C, Other, null: the track comes from a
+                          vertex of that class / from none), combining the mask probabilities of all the queries
+                          (the track-query incidence matrix) with their class probabilities, before any threshold
+                          (sv.dataset.collections.track_class_probabilities); NaN for unselected tracks
+  track_pred_class        their argmax (0 B, 1 BtoC, 2 C, 3 Other, 4 null; -1 for unselected tracks)
   track_seed              dynamic queries only: the track is the seed of a target vertex (the `query_init` target)
   track_seed_prob         dynamic queries only: the `query_init` seed probability (-1 for unselected tracks); the
                           queries are the tracks with seed_prob >= threshold, at most num_queries (the most probable)
@@ -59,7 +64,7 @@ import torch
 from maskformer.callbacks.prediction_writer import PredictionWriterBase
 from maskformer.utils.parquet import read_parquet_files
 
-from sv.dataset.collections import CLASS_NAMES, RESIDUAL_CLASS
+from sv.dataset.collections import CLASS_NAMES, RESIDUAL_CLASS, track_class_probabilities
 
 #: class names of the probability branches, null last (hepattn's ObjectClassificationTask)
 PROB_NAMES = (*CLASS_NAMES, "null")
@@ -165,6 +170,11 @@ class SVPredictionWriter(PredictionWriterBase):
             selected[local] = True
             tr["selected"].append(selected)
             per_track = [("pred_match_idx", match, -1), ("pred_slot", slot, -1), ("pred_prob", np.where(claimed, best_prob, 0.0).astype(np.float32), 0.0)]
+            # the class of the track: the incidence matrix (all queries, no threshold) times the query classes
+            cpf = class_prob[i].numpy().astype(np.float32)  # (Q, C+1)
+            track_cp = track_class_probabilities(mask_prob[i, :, :n_sel].numpy(), cpf, query_mask[i].numpy() if query_mask is not None else None)
+            per_track += [(f"pred_class_prob_{name}", track_cp[:, k].astype(np.float32), np.nan) for k, name in enumerate(PROB_NAMES)]
+            per_track.append(("pred_class", track_cp.argmax(1).astype(np.int64), -1))
             if seed_prob is not None:
                 per_track.append(("seed_prob", seed_prob[i, :n_sel].numpy().astype(np.float32), -1.0))
             if seed_target is not None:
@@ -179,7 +189,6 @@ class SVPredictionWriter(PredictionWriterBase):
             fk = self._fake
             fk["slot"].append(fake_slots.astype(np.int64))
             fk["class"].append(pred_class[i].numpy().astype(np.int64)[fake_slots])
-            cpf = class_prob[i].numpy().astype(np.float32)
             for k, name in enumerate(PROB_NAMES):
                 fk[f"prob_{name}"].append(cpf[fake_slots, k])
             fk["n_tracks"].append(mask_i[fake_slots].sum(-1).astype(np.int64))

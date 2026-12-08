@@ -143,6 +143,11 @@ them) and `<ckpt>__test[_<suff>]_plots/`:
   truth track multiplicity, vertices per event, per class (B, BtoC, C, Other); recall/purity;
 - `fakes/`: predicted vertices without a truth vertex, per event and vs the number of truth vertices;
 - `classification/`: confusion matrix and class probabilities;
+- `track_classification/`: the confusion matrix of the *tracks* (B, BtoC, C, Other: the class of the vertex the track
+  comes from; null: no target vertex). The per-track class probabilities (`track_pred_class_prob_<class>` in the
+  prediction file) combine the mask probabilities of all the queries with their class probabilities; the matrices
+  are normalised per true class (`confusion_matrix`) and per predicted class (`confusion_matrix_purity`), and
+  `confusion_matrix_hard*` do the same for the class of the vertex claiming the track at the working point;
 - `regression/`: residuals, predicted vs true and resolution vs true for every regressed property (for lz also
   `pred_vs_true_lz_zoom`, the predicted-vs-true histogram over [-1, 1] cm with the same number of bins);
 - `resolution/`: for every variable the model predicts (pT, eta, phi, sin/cos phi, lxy, lz, ...) the absolute residual

@@ -41,13 +41,14 @@ def synthetic_predictions(path, n_events=40, seed=3, slots=True):
     With `slots`, the raw output of the 8 query slots behind those predictions (the `slot` collection): slot j holds
     vertex j; the missed vertices have the right tracks (mask probability 0.7) but p(null) = 0.8; the lost track of the
     loose vertex has a mask probability of 0.3, its background track 0.6; the fake is slot 7, with two background
-    tracks (0.8) and p(null) = 0.25; the unused slots have p(null) = 0.97 and no track."""
+    tracks (0.8) and p(null) = 0.25; the unused slots have p(null) = 0.97 and no track. The rest of the class
+    probability of a slot, 1 - p(null), is on the class of its vertex (BtoC for the other slots)."""
     rng = np.random.default_rng(seed)
     gv = {k: [] for k in ("GV_pt", "GV_eta", "GV_phi", "GV_x", "GV_y", "GV_z", "GV_isB", "GV_isD", "GV_fromHF", "GV_class", "GV_nTracks",
                          "GV_lxy", "GV_lz", "GV_l3d", "GV_flight_xy", "GV_nDaughters", "GV_is_target", "GV_n_tracks_selected", "GV_pred_valid", "GV_pred_class",
                          "GV_pred_n_tracks", "GV_pred_n_correct", *[f"GV_pred_prob_{p}" for p in PROBS], *[f"GV_pred_{f}" for f in FIELDS], "GV_pred_phi")}
     tr = {k: [] for k in ("track_pt", "track_eta", "track_hadidx", "track_label", "track_selected", "track_pred_match_idx", "track_pred_slot", "track_pred_prob")}
-    sl = {k: [] for k in ("slot_prob_null", "slot_target_idx", "slot_active", "slot_pred_valid", "slot_n_tracks", "slot_n_correct", "slot_mask_prob", "slot_truth_mask")}
+    sl = {k: [] for k in (*[f"slot_prob_{p}" for p in PROBS[:-1]], "slot_prob_null", "slot_target_idx", "slot_active", "slot_pred_valid", "slot_n_tracks", "slot_n_correct", "slot_mask_prob", "slot_truth_mask")}
     fk = {k: [] for k in ("fakeGV_slot", "fakeGV_class", "fakeGV_n_tracks", *[f"fakeGV_prob_{p}" for p in PROBS], *[f"fakeGV_{f}" for f in FIELDS])}
     n_fake = []
     for i in range(n_events):
@@ -105,6 +106,9 @@ def synthetic_predictions(path, n_events=40, seed=3, slots=True):
         if nf:
             p_null[7] = 0.25; mask_prob[7, n - 3: n - 1] = 0.8
         on = mask_prob >= 0.5
+        slot_cls = np.r_[cls, np.ones(N_SLOTS, np.int32)][:N_SLOTS]
+        for c, p in enumerate(PROBS[:-1]):
+            sl[f"slot_prob_{p}"].append(np.where(slot_cls == c, 1 - p_null, 0).astype(np.float32))
         for key, val in (("slot_prob_null", p_null), ("slot_target_idx", np.where(np.arange(N_SLOTS) < k, np.arange(N_SLOTS), -1)),
                          ("slot_active", np.ones(N_SLOTS, bool)), ("slot_pred_valid", p_null < 0.5), ("slot_n_tracks", on.sum(1)),
                          ("slot_n_correct", (on & truth).sum(1)), ("slot_mask_prob", mask_prob), ("slot_truth_mask", truth)):
@@ -150,7 +154,7 @@ def test_chain_runs_without_failures(tmp_path):
     comp = metrics["composition"]["targets"]
     assert sum(comp["counts"].values()) == comp["n_vertices"] > 0 and abs(sum(comp["fractions"].values()) - 1) < 1e-9
     assert (outdir / "composition" / "class_balance.png").is_file()
-    for section in ("composition", "efficiency", "fakes", "classification", "regression", "tracks", "roc", "resolution"):
+    for section in ("composition", "efficiency", "fakes", "classification", "track_classification", "regression", "tracks", "roc", "resolution"):
         assert any((outdir / section).glob("*.png")), section
     summary = (outdir / "summary.txt").read_text()
     assert summary.startswith("SV MaskFormer evaluation") and "Resolution (loose-matched target vertices" in summary
@@ -167,6 +171,70 @@ def test_chain_runs_without_failures(tmp_path):
     # the synthetic predictions: pT and lxy smeared around the truth, eta drawn independently
     assert abs(res["pt"]["rel"]["median"]) < 0.1 and res["pt"]["rel"]["sigma68"] < 0.3
     assert res["eta"]["abs"]["sigma68"] > res["pt"]["rel"]["sigma68"]
+
+
+def test_track_class_probabilities():
+    from sv.dataset.collections import track_class_probabilities
+
+    # 3 queries x 4 tracks: a B vertex, a C vertex sharing track 1 with it, a null query on track 3
+    mask = np.array([[0.9, 0.8, 0.0, 0.0], [0.0, 0.5, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]])
+    cls = np.array([[0.8, 0.1, 0.0, 0.0, 0.1], [0.0, 0.0, 0.6, 0.0, 0.4], [0.0, 0.0, 0.0, 0.0, 1.0]])
+    p = track_class_probabilities(mask, cls)
+    assert p.shape == (4, 5) and np.allclose(p.sum(1), 1)
+    assert np.allclose(p[0], [0.72, 0.09, 0, 0, 0.19])  # a single query: m * c, the rest is null
+    p_null = (1 - 0.8 * 0.9) * (1 - 0.5 * 0.6)  # no query claims track 1
+    assert np.isclose(p[1, 4], p_null) and np.allclose(p[1, :4], (1 - p_null) * np.array([0.64, 0.08, 0.3, 0]) / 1.02)
+    assert np.allclose(p[2], [0, 0, 0, 0, 1]) and np.allclose(p[3], [0, 0, 0, 0, 1])  # no query / a null query
+    # a padded slot does not count
+    assert np.allclose(track_class_probabilities(mask, cls, active=[True, False, True])[1], [0.64, 0.08, 0, 0, 0.28])
+    assert track_class_probabilities(np.zeros((3, 0)), cls).shape == (0, 5)
+
+
+def test_track_classification(tmp_path):
+    path = synthetic_predictions(tmp_path / "pred.parquet")
+    d = EvalData(path)
+    assert d.tc_source == "slot collection" and d.tc_prob.shape == (int(d.t_selected.sum()), 5) and np.allclose(d.tc_prob.sum(1), 1)
+    # the truth from the slots' truth masks is the truth from track_hadidx (the synthetic tracks are in file order)
+    assert (d.tc_true == d.t_true_class).all()
+    linked = d.t_hadidx >= 0
+    assert (d.t_true_class[linked] == d.v_class[(np.r_[0, np.cumsum(d.e_n_vertices)][d.t_event] + d.t_hadidx)[linked]]).all() and (d.t_true_class[~linked] == 4).all()
+    metrics = {}
+    ev.track_classification_section(d, str(tmp_path / "plots"), metrics)
+    m = metrics["track_classification"]
+    n_first, n_second, n_missed = int((d.e_n_vertices >= 1).sum()), int((d.e_n_vertices >= 2).sum()), int(np.clip(d.e_n_vertices - 2, 0, None).sum())
+    for key in ("soft", "hard"):
+        conf = np.array(m[key]["confusion_rows_true_cols_pred"])
+        assert conf.shape == (5, 5) and conf.sum() == m["n_tracks"] == len(d.t_event)
+        assert conf.sum(1).tolist() == m["n_tracks_by_true_class"]
+        # found vertices carry the right class: 3 tracks of the first vertex and 2 of the second on the diagonal; the
+        # lost track of the second and the 3 tracks of every missed vertex are null
+        assert np.trace(conf[:4, :4]) == conf[:4, :4].sum() == 3 * n_first + 2 * n_second
+        assert conf[:4, 4].sum() == n_second + 3 * n_missed
+    soft, hard = (np.array(m[k]["confusion_rows_true_cols_pred"]) for k in ("soft", "hard"))
+    # background tracks given to a vertex: the extra track of every loose vertex; soft also sees the 2 tracks of the
+    # 20 fakes (slot 7, BtoC), which the synthetic track branches do not carry
+    assert hard[4, :4].sum() == n_second and soft[4, :4].sum() == n_second + 2 * 20 and soft[4, 1] >= 2 * 20
+    assert np.isclose(m["hard"]["hf_assigned_to_a_vertex"], (3 * n_first + 2 * n_second) / (3 * d.e_n_vertices.sum()))
+    names = ["confusion_matrix", "confusion_matrix_purity", "confusion_matrix_hard", "confusion_matrix_hard_purity", *[f"prob_{p}" for p in PROBS]]
+    assert sorted(f.stem for f in (tmp_path / "plots" / "track_classification").glob("*.png")) == sorted(names)
+
+    # the track branches of the writer take precedence and give the same matrix
+    events = ak.from_arrow(pq.read_table(path))
+    tracks = events["track"]
+    off = np.r_[0, np.cumsum(ak.to_numpy(ak.num(tracks["track_pt"], axis=1)))]
+    for c, p in enumerate(PROBS):
+        tracks = ak.with_field(tracks, ak.Array([d.tc_prob[a:b, c] for a, b in zip(off[:-1], off[1:])]), f"track_pred_class_prob_{p}")
+    pq.write_table(ak.to_arrow_table(ak.with_field(events, tracks, "track"), extensionarray=False), tmp_path / "pred2.parquet")
+    d2 = EvalData(tmp_path / "pred2.parquet")
+    assert d2.tc_source.startswith("track_pred_class_prob") and np.allclose(d2.tc_prob, d.tc_prob) and (d2.tc_true == d.tc_true).all()
+
+    # without slots and branches: the hard assignment only
+    d3 = EvalData(synthetic_predictions(tmp_path / "pred3.parquet", slots=False))
+    metrics = {}
+    ev.track_classification_section(d3, str(tmp_path / "plots3"), metrics)
+    assert d3.tc_prob is None and "skipped" in metrics["track_classification"]["soft"]
+    assert metrics["track_classification"]["hard"]["confusion_rows_true_cols_pred"] == hard.tolist()
+    assert not (tmp_path / "plots3" / "track_classification" / "confusion_matrix.png").exists()
 
 
 def test_resolution_residuals():
@@ -311,6 +379,7 @@ def test_dedup_section_in_the_chain(tmp_path):
     for name in ("fake_rate_vs_efficiency", "fakes_per_event_vs_efficiency"):
         assert (tmp_path / "plots" / "dedup" / f"{name}.png").is_file()
     assert "Duplicate removal" in (tmp_path / "plots" / "summary.txt").read_text()
+    assert "Track classification, soft" in (tmp_path / "plots" / "summary.txt").read_text()
 
 
 def test_roc_section_skipped_without_slots(tmp_path):

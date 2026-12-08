@@ -70,6 +70,17 @@ def test_slot_collection(tmp_path, monkeypatch):
     # consistent with the per-vertex fields and the fakes
     assert writer._gv["pred_n_tracks"][0].tolist() == [3, 0] and writer._gv["pred_n_correct"][0].tolist() == [2, 0]
     assert writer._fake["slot"][0].tolist() == [2] and writer._n_fake == [1, 0]
+    # the per-track class probabilities, per track of the file (5 and 4): NaN / -1 for the unselected ones
+    tr = writer._track
+    cp = np.stack([tr[f"pred_class_prob_{n}"][0] for n in ("B", "BtoC", "C", "Other", "null")], axis=-1)
+    assert cp.dtype == np.float32 and np.isnan(cp[3]).all() and np.allclose(cp[[0, 1, 2, 4]].sum(1), 1, atol=1e-6)
+    p_null = (1 - 0.9 * 0.95) * (1 - 0.1 * 0.1) * (1 - 0.1 * 0.8)  # track 0: the B vertex of slot 0, 0.1 in the others
+    assert np.isclose(cp[0, 4], p_null, atol=1e-6) and cp[0].argmax() == 0
+    # the three tracks of slot 0 are B; the fake's track (mask 0.7, p(BtoC) 0.5, p(null) 0.2) stays null: p(null) 0.39
+    # against p(BtoC) 0.33
+    assert tr["pred_class"][0].tolist() == [0, 0, 0, -1, 4] and np.isclose(cp[4, 4], 0.44 * 0.905 * 0.99, atol=1e-6)
+    assert np.isclose(cp[4, 1], (1 - cp[4, 4]) * 0.36 / 0.665, atol=1e-6)
+    assert tr["pred_class"][1].tolist() == [4, 4, -1, 4]  # event 11: every slot is null
 
     events = ak.Array({"GV": ak.zip({"GV_pt": ak.Array([[1.0, 2.0], [3.0]])}, depth_limit=1),
                        "track": ak.zip({"track_pt": ak.Array([[1.0] * 5, [1.0] * 4])}, depth_limit=1)})

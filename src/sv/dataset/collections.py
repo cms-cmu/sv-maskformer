@@ -165,6 +165,37 @@ def vertex_class(is_b, is_d, from_hf) -> np.ndarray:
     return np.where(is_b, CLASS_B, np.where(is_d & from_hf, CLASS_BTOC, np.where(is_d, CLASS_C, CLASS_OTHER))).astype(np.int64)
 
 
+def track_class_probabilities(mask_prob, class_prob, active=None) -> np.ndarray:
+    """Per-track class probabilities (n_tracks, NUM_CLASSES + 1; null last) from the outputs of the Q queries of one
+    event: the incidence matrix `mask_prob` (Q, n_tracks), the sigmoid of the mask logits, and the query class
+    probabilities `class_prob` (Q, NUM_CLASSES + 1), null last. `active` (Q,) drops the padded slots of a
+    dynamic-query model.
+
+    Query q claims track t with probability w_qt = m_qt (1 - c_q,null): the track is in its mask and the query is a
+    vertex. Taking the queries as independent, the track belongs to no vertex with probability
+
+        p_t(null) = prod_q (1 - w_qt)
+
+    and the rest is shared among the classes in proportion to the class content of the queries claiming it:
+
+        p_t(k) = (1 - p_t(null)) * sum_q m_qt c_qk / sum_q w_qt        (k = B, BtoC, C, Other)
+
+    so that the rows sum to one. With a single query on the track this is p_t(k) = m_qt c_qk.
+    """
+    m = np.asarray(mask_prob, dtype=np.float64)
+    c = np.asarray(class_prob, dtype=np.float64)
+    if active is not None:
+        m = m * np.asarray(active, dtype=bool)[:, None]
+    w = np.clip(m * (1.0 - c[:, -1])[:, None], 0.0, 1.0)  # (Q, n)
+    p_null = np.prod(1.0 - w, axis=0)  # (n,)
+    share = m.T @ c[:, :-1]  # (n, C)
+    norm = share.sum(axis=1, keepdims=True)
+    out = np.empty((m.shape[1], c.shape[1]), dtype=np.float64)
+    out[:, :-1] = (1.0 - p_null)[:, None] * np.divide(share, norm, out=np.zeros_like(share), where=norm > 0)
+    out[:, -1] = 1.0 - out[:, :-1].sum(axis=1)  # = p_null, exactly normalised
+    return out
+
+
 def track_counts_per_vertex(hadidx: np.ndarray, n_vertices: int) -> np.ndarray:
     """Number of tracks pointing to each of the `n_vertices` vertices of one event (`hadidx`: the event's
     `track_hadidx` values, -1 for none)."""

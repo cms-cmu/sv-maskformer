@@ -24,7 +24,7 @@ import pyarrow.parquet as pq
 _SRC_DIR = str(Path(__file__).resolve().parents[3])
 if _SRC_DIR not in sys.path:
     sys.path.insert(0, _SRC_DIR)
-from sv.dataset.collections import CLASS_NAMES, RESIDUAL_CLASS  # noqa: E402,F401
+from sv.dataset.collections import CLASS_NAMES, RESIDUAL_CLASS, track_class_probabilities  # noqa: E402,F401
 
 # --------------------------------------------------------------------------- #
 # style
@@ -130,7 +130,13 @@ class EvalData:
       v_pred_valid, v_pred_class, v_pred_prob (n, C+1), v_pred_n, v_pred_correct, v_recall, v_purity, v_perfect,
       v_loose, v_pred_<field> for every regressed field (un-scaled).
     Tracks (`t_*`): t_event, t_pt, t_eta, t_hadidx, t_label, t_selected, t_match (track_pred_match_idx), t_slot,
-      t_prob.
+      t_prob, t_true_class (the class of the target vertex the track comes from, null if none) and t_hard_class
+      (the predicted class of the vertex claiming the track, null if none).
+    Track classification (`tc_*`, one entry per selected track; None when the file has neither the
+      `track_pred_class_prob_*` branches nor the `slot` collection): tc_true (as t_true_class), tc_prob (n, C+1), the
+      per-track class probabilities of sv.dataset.collections.track_class_probabilities, and tc_source. Read from the
+      track branches when present, else recomputed from the `slot` collection (then in the model's track order, not
+      the file's: do not index the `t_*` arrays with them).
     Fakes (`f_*`): f_event, f_class, f_prob, f_n_tracks, f_<field>.
     Events: n_events, e_n_vertices, e_n_targets, e_n_fakes.
     Slots (`s_*`, the raw output of every query slot, when the file has the `slot` collection: `has_slots`):
@@ -211,6 +217,22 @@ class EvalData:
             self.f_prob = np.zeros((0, len(prob_names)))
         self.e_n_fakes = n_f.astype(np.int64)
 
+        # track classes: the truth (the class of the track's target vertex) and the class of the claiming vertex
+        v_off = np.concatenate([[0], np.cumsum(n_v)])
+        linked = self.t_hadidx >= 0
+        vtx = v_off[self.t_event[linked]] + self.t_hadidx[linked]
+        self.t_true_class = np.full(len(self.t_event), RESIDUAL_CLASS, dtype=np.int64)
+        self.t_true_class[linked] = np.where(self.v_is_target[vtx], self.v_class[vtx], RESIDUAL_CLASS)
+        f_slot = _flat(df["fakeGV"]["fakeGV_slot"]).astype(np.int64) if len(self.f_event) else np.zeros(0, dtype=np.int64)
+        n_q = int(max(self.t_slot.max(initial=-1), f_slot.max(initial=-1), n_v.max(initial=0) - 1)) + 1
+        slot_class = np.full((self.n_events, max(n_q, 1)), RESIDUAL_CLASS, dtype=np.int64)
+        found = self.v_is_target & self.v_pred_valid  # slot i of an event holds its vertex i
+        slot_class[self.v_event[found], (np.arange(len(self.v_event)) - v_off[self.v_event])[found]] = self.v_pred_class[found]
+        slot_class[self.f_event, f_slot] = self.f_class
+        claimed = self.t_slot >= 0
+        self.t_hard_class = np.full(len(self.t_event), RESIDUAL_CLASS, dtype=np.int64)
+        self.t_hard_class[claimed] = slot_class[self.t_event[claimed], self.t_slot[claimed]]
+
         # slots: the raw output of every query (files written before the `slot` collection existed do not have it)
         self.has_slots = "slot" in df.fields and "slot_mask_prob" in df["slot"].fields
         if self.has_slots:
@@ -220,7 +242,6 @@ class EvalData:
             active = _flat(sl["slot_active"]).astype(bool)
             self.s_score = np.where(active, 1.0 - _flat(sl["slot_prob_null"]).astype(np.float64), -1.0)  # padded slots never pass
             target = _flat(sl["slot_target_idx"]).astype(np.int64)
-            v_off = np.concatenate([[0], np.cumsum(n_v)])
             self.s_vertex = np.where(target >= 0, v_off[self.s_event] + target, -1)
             self.s_pred_valid = _flat(sl["slot_pred_valid"]).astype(bool)
             self.s_n_tracks = _flat(sl["slot_n_tracks"]).astype(np.int64)
@@ -229,6 +250,37 @@ class EvalData:
             self.p_slot = np.repeat(np.arange(len(self.s_event)), n_p)
             self.p_prob = np.asarray(ak.to_numpy(ak.flatten(sl["slot_mask_prob"], axis=None))).astype(np.float64)
             self.p_truth = np.asarray(ak.to_numpy(ak.flatten(sl["slot_truth_mask"], axis=None))).astype(bool)
+
+        # per-track class probabilities: the writer's branches, else the same combination of the slot outputs
+        self.tc_true = self.tc_prob = self.tc_source = None
+        track_fields = [f"{T}pred_class_prob_{n}" for n in prob_names]
+        if all(f in tr.fields for f in track_fields):
+            self.tc_prob = np.stack([_flat(tr[f]).astype(np.float64) for f in track_fields], axis=-1)[self.t_selected]
+            self.tc_true = self.t_true_class[self.t_selected]
+            self.tc_source = f"{T}pred_class_prob_* branches"
+        elif self.has_slots and all(f"slot_prob_{n}" in sl.fields for n in prob_names):
+            class_prob = np.stack([_flat(sl[f"slot_prob_{n}"]).astype(np.float64) for n in prob_names], axis=-1)
+            self.tc_true, self.tc_prob = self._track_classes_from_slots(class_prob, active, n_s, n_p)
+            self.tc_source = "slot collection"
+
+    def _track_classes_from_slots(self, class_prob, active, n_s, n_p):
+        """(tc_true, tc_prob) from the (Q, n_sel) mask matrices of the `slot` collection, event by event."""
+        n_cls = class_prob.shape[1]
+        slot_off = np.concatenate([[0], np.cumsum(n_s)])
+        pair_off = np.concatenate([[0], np.cumsum(n_p)])
+        n_sel = np.zeros(self.n_events, dtype=np.int64)  # selected tracks per event: the row length of its slots
+        has = n_s > 0
+        n_sel[has] = n_p[slot_off[:-1][has]]
+        trk_off = np.concatenate([[0], np.cumsum(n_sel)])
+        prob = np.zeros((trk_off[-1], n_cls))
+        true = np.full(trk_off[-1], RESIDUAL_CLASS, dtype=np.int64)
+        for e in np.flatnonzero(n_sel > 0):
+            a, b = slot_off[e], slot_off[e + 1]
+            pairs = slice(pair_off[a], pair_off[b])
+            prob[trk_off[e]:trk_off[e + 1]] = track_class_probabilities(self.p_prob[pairs].reshape(b - a, n_sel[e]), class_prob[a:b], active[a:b])
+            q, t = np.nonzero(self.p_truth[pairs].reshape(b - a, n_sel[e]))  # the truth mask of the slot's matched target
+            true[trk_off[e] + t] = self.v_class[self.s_vertex[a + q]]
+        return true, prob
 
     # ---- convenience ----------------------------------------------------------------------
 

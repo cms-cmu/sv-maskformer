@@ -11,6 +11,12 @@ Produces, under ``--outdir``:
   fakes/            predicted vertices not matched to a truth vertex: per event, their track multiplicity, vs the
                     number of truth vertices
   classification/   the confusion matrix of the vertex classes (B, BtoC, C, Other) and the class probabilities
+  track_classification/  the confusion matrix of the track classes (B, BtoC, C, Other, null: the class of the vertex
+                    the track comes from, null for the tracks of no target vertex). The per-track class probabilities
+                    combine the track-query incidence matrix (the mask probabilities) with the class probabilities
+                    of the queries (sv.dataset.collections.track_class_probabilities); normalised per true class
+                    (efficiency) and per predicted class (purity), plus the same for the hard assignment (the
+                    predicted class of the vertex claiming the track at the model's working point)
   regression/       residuals of every regressed vertex property, predicted vs true (lz also zoomed into [-1, 1] cm
                     with the same number of bins), resolution vs the true value
   tracks/           the track assignment: where the tracks of the heavy-flavour vertices end up, and how many
@@ -254,6 +260,28 @@ def fakes_section(d: EvalData, outdir: str, metrics: dict) -> None:
     savefig(fig, out, "fakes_vs_nvertices")
 
 
+def _confusion_plot(conf, row_names, col_names, out, name, normalize="true", what="vertices") -> None:
+    """Draw the confusion matrix `conf` (rows: true class, columns: predicted class) as fractions of the true class
+    (normalize="true") or of the predicted class ("pred"), with the counts in brackets."""
+    conf = np.asarray(conf)
+    total = conf.sum(1 if normalize == "true" else 0, keepdims=True)
+    frac = np.where(total > 0, conf / np.maximum(total, 1), 0.0)
+    fig, ax = plt.subplots()
+    im = ax.imshow(frac, cmap="Blues", vmin=0, vmax=1)
+    for t in range(conf.shape[0]):
+        for p in range(conf.shape[1]):
+            ax.text(p, t, f"{frac[t, p]:.2f}\n({conf[t, p]})", ha="center", va="center", color="black" if frac[t, p] < 0.6 else "white", fontsize=11)
+    ax.set_xticks(range(conf.shape[1]))
+    ax.set_xticklabels(col_names)
+    ax.set_yticks(range(conf.shape[0]))
+    ax.set_yticklabels(row_names)
+    ax.set_xlabel("predicted class")
+    ax.set_ylabel("true class")
+    ax.grid(False)
+    fig.colorbar(im, ax=ax, label=f"fraction of the {'true' if normalize == 'true' else 'predicted'} class ({what})")
+    savefig(fig, out, name)
+
+
 def classification_section(d: EvalData, outdir: str, metrics: dict) -> None:
     out = os.path.join(outdir, "classification")
     sel = d.v_is_target & (d.v_n_sel >= EVAL_MIN_TRACKS)
@@ -272,22 +300,7 @@ def classification_section(d: EvalData, outdir: str, metrics: dict) -> None:
             s = matched & (d.v_class == t)
             if s.any():
                 m[f"accuracy_{cname}"] = float((d.v_pred_class[s] == t).mean())
-    fig, ax = plt.subplots()
-    row_sum = conf.sum(1, keepdims=True)
-    frac = np.where(row_sum > 0, conf / np.maximum(row_sum, 1), 0.0)
-    im = ax.imshow(frac, cmap="Blues", vmin=0, vmax=1)
-    for t in range(n_cls):
-        for p in range(n_cls + 1):
-            ax.text(p, t, f"{frac[t, p]:.2f}\n({conf[t, p]})", ha="center", va="center", color="black" if frac[t, p] < 0.6 else "white", fontsize=11)
-    ax.set_xticks(range(n_cls + 1))
-    ax.set_xticklabels(names)
-    ax.set_yticks(range(n_cls))
-    ax.set_yticklabels(d.class_names)
-    ax.set_xlabel("predicted class")
-    ax.set_ylabel("true class")
-    ax.grid(False)
-    fig.colorbar(im, ax=ax, label="fraction of the true class")
-    savefig(fig, out, "confusion_matrix")
+    _confusion_plot(conf, d.class_names, names, out, "confusion_matrix")
     for p, pname in enumerate(names):
         fig, ax = plt.subplots()
         for t, tname in enumerate(d.class_names):
@@ -296,6 +309,61 @@ def classification_section(d: EvalData, outdir: str, metrics: dict) -> None:
                 ax.hist(d.v_pred_prob[s, p], bins=np.linspace(0, 1, 26), histtype="step", lw=2, color=CMAP_10[t], label=f"true {tname} (n={int(s.sum())})")
         ax.set_xlabel(f"p({pname})")
         ax.set_ylabel("vertices")
+        ax.set_yscale("log")
+        ax.legend()
+        savefig(fig, out, f"prob_{pname}")
+
+
+def _track_confusion(true, pred, n: int) -> dict:
+    """Confusion matrix (rows true, columns predicted) of the track classes with its per-class efficiency (diagonal /
+    row), purity (diagonal / column) and the accuracy over all tracks and over the heavy-flavour ones (not null)."""
+    conf = np.bincount(true * n + pred, minlength=n * n).reshape(n, n)
+    diag = np.diag(conf).astype(np.float64)
+    hf = conf[:-1].sum()
+    return {"confusion_rows_true_cols_pred": conf.tolist(),
+            "efficiency": (diag / np.maximum(conf.sum(1), 1)).tolist(), "purity": (diag / np.maximum(conf.sum(0), 1)).tolist(),
+            "accuracy_all": float(diag.sum() / max(conf.sum(), 1)), "accuracy_hf": float(diag[:-1].sum() / max(hf, 1)),
+            # a heavy-flavour track given to a vertex of any class / a background track given to a vertex
+            "hf_assigned_to_a_vertex": float(conf[:-1, :-1].sum() / max(hf, 1)),
+            "background_assigned_to_a_vertex": float(conf[-1, :-1].sum() / max(conf[-1].sum(), 1))}
+
+
+def track_classification_section(d: EvalData, outdir: str, metrics: dict) -> None:
+    """Classification of the selected tracks into B, BtoC, C, Other (the class of the target vertex the track comes
+    from) and null (the tracks of no target vertex).
+
+    "soft": the argmax of the per-track class probabilities, which combine the mask probabilities of all the queries
+    with their class probabilities (no threshold). "hard": the predicted class of the vertex claiming the track at
+    the model's working point (null when no predicted vertex has it in its mask)."""
+    out = os.path.join(outdir, "track_classification")
+    names = [*d.class_names, "null"]
+    n = len(names)
+    m = metrics["track_classification"] = {
+        "classes": names, "selection": "selected tracks",
+        "truth": "class of the target vertex of the track (track_hadidx), null for the tracks of no target vertex",
+        "n_tracks": int(d.t_selected.sum()), "n_tracks_by_true_class": np.bincount(d.t_true_class[d.t_selected], minlength=n).tolist()}
+    variants = [("hard", d.t_true_class[d.t_selected], d.t_hard_class[d.t_selected], "predicted class of the vertex claiming the track (model working point)")]
+    if getattr(d, "tc_prob", None) is not None:
+        variants.insert(0, ("soft", d.tc_true, d.tc_prob.argmax(1), f"argmax of the per-track class probabilities (incidence matrix x query classes; from the {d.tc_source})"))
+    else:
+        m["soft"] = {"skipped": "the prediction file has neither the track_pred_class_prob_* branches nor the `slot` collection: rerun the evaluation"}
+        print("[track_classification] no per-track class probabilities in the prediction file: hard assignment only")
+    for key, true, pred, definition in variants:
+        m[key] = {"prediction": definition, **_track_confusion(true, pred, n)}
+        suffix = "" if key == "soft" else f"_{key}"
+        conf = m[key]["confusion_rows_true_cols_pred"]
+        _confusion_plot(conf, names, names, out, f"confusion_matrix{suffix}", "true", "tracks")
+        _confusion_plot(conf, names, names, out, f"confusion_matrix{suffix}_purity", "pred", "tracks")
+    if "efficiency" not in m["soft"]:
+        return
+    for p, pname in enumerate(names):
+        fig, ax = plt.subplots()
+        for t, tname in enumerate(names):
+            s = d.tc_true == t
+            if s.any():
+                ax.hist(d.tc_prob[s, p], bins=np.linspace(0, 1, 26), histtype="step", lw=2, color=CMAP_10[t], label=f"true {tname} (n={int(s.sum())})")
+        ax.set_xlabel(f"per-track p({pname})")
+        ax.set_ylabel("tracks")
         ax.set_yscale("log")
         ax.legend()
         savefig(fig, out, f"prob_{pname}")
@@ -741,6 +809,16 @@ def write_summary(d: EvalData, metrics: dict, outdir: str) -> None:
         f"{f['fraction_of_predicted_vertices']:.3f} of the predicted vertices",
         "",
         "Classification accuracy (loose-matched vertices): " + (", ".join(f"{k.replace('accuracy_', '')} {v:.3f}" for k, v in c.items() if k.startswith("accuracy")) or "no loose-matched vertex"),
+    ]
+    for key in ("soft", "hard"):
+        tc = metrics.get("track_classification", {}).get(key, {})
+        if "efficiency" in tc:
+            names = metrics["track_classification"]["classes"]
+            lines += ["", f"Track classification, {key} ({tc['prediction']}):",
+                      "  efficiency " + ", ".join(f"{c} {v:.3f}" for c, v in zip(names, tc["efficiency"])),
+                      "  purity     " + ", ".join(f"{c} {v:.3f}" for c, v in zip(names, tc["purity"])),
+                      f"  accuracy: heavy-flavour tracks {tc['accuracy_hf']:.3f}, all tracks {tc['accuracy_all']:.4f}"]
+    lines += [
         "",
         "Regression (loose-matched vertices):",
     ]
@@ -784,6 +862,7 @@ def run(d: EvalData, outdir: str) -> dict:
     efficiency_section(d, outdir, metrics)
     fakes_section(d, outdir, metrics)
     classification_section(d, outdir, metrics)
+    track_classification_section(d, outdir, metrics)
     regression_section(d, outdir, metrics)
     tracks_section(d, outdir, metrics)
     roc_section(d, outdir, metrics)
